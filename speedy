@@ -1,10 +1,10 @@
 --[[
 ================================================================================
-  FORSAKEN  ULTRA MEGA HUB  (WindUI - clean + short labels)
+  FORSAKEN  ULTRA MEGA HUB  (Obsidian - clean + short labels)
 ================================================================================
   TABS ....... Main / Stamina / Generators / Aimbot / Survivors / Killers /
                ESP / Misc / Settings              (9 tabs, 250+ features)
-  UI ......... WindUI (Footagesus) - native Flag-based configs in Config tab
+  UI ......... Obsidian (deividcomsono) + ThemeManager/SaveManager (Config tab)
   REFERENCES . forsaken8z (autopilot, anti-anti-bait block, Sk8, per-killer
                aims, gifts/quests), Catsaken V4 (auto-gen flow/connect/gear/
                lock/disarm, silent aim, hitbox viz, anti-effects, audio &
@@ -17,6 +17,17 @@
   MENU KEY ... RightShift (changeable in Settings)
   UNLOAD ..... Settings -> Unload / Destroy Script  (restores everything)
 ================================================================================
+  v1.5.1 TYPED INPUTS (Obsidian): S() sliders replaced by typed number
+    boxes. A "Min .. Default .. Max (+unit)" line sits above each box;
+    the box shows the default as its starting text/placeholder. Typing a
+    number + click-away/Enter applies it (clamped to range, rounded to
+    the step precision; junk ignored). Same Cfg ids/defaults as sliders.
+  v1.5.0 OBSIDIAN RETURN: WindUI replaced back by Obsidian (Nerg-style),
+    keeping the short-label declutter pass, FPS boost pass and all v1.4.x
+    feature logic. Sliders are native Obsidian sliders again. New
+    "Shift Lock" toggle (Aimbot tab): standard LockCenter shiftlock,
+    applied while on, restored on toggle-off/unload. Config tab uses
+    Obsidian ThemeManager + SaveManager (autoload supported).
   v1.4.4: all 36 section creations go through SafeSection (pcall +
     plain-title fallback, nil-safe via helpers) and the part8 init calls
     (PlayerState discovery, Config loader) are pcall-wrapped - the last
@@ -84,7 +95,7 @@
 ================================================================================
 ]]
 
-local VERSION = "1.4.4"
+local VERSION = "1.5.1"
 local HUB_NAME = "Forsaken ULTRA MEGA Hub"
 
 --// Services ---------------------------------------------------------------
@@ -135,12 +146,12 @@ local LastSpyRemote = ""
 local KnownPlayers = {}
 
 --// WindUI loader (v1.4) -----------------------------------------------------
-print("[ForsakenMega] v" .. VERSION .. " starting - loading WindUI...")
-local WindUI = nil
+print("[ForsakenMega] v" .. VERSION .. " starting - loading Obsidian...")
+local Library = nil
 do
     local urls = {
-        "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua",
-        "https://cdn.jsdelivr.net/gh/Footagesus/WindUI@main/dist/main.lua",
+        "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/Library.lua",
+        "https://cdn.jsdelivr.net/gh/deividcomsono/Obsidian@main/Library.lua",
     }
     local errs = {}
     for _, u in ipairs(urls) do
@@ -149,40 +160,36 @@ do
             if not fn then error("loadstring returned nil (source blocked or not Lua)") end
             return fn()
         end)
-        if ok and res then WindUI = res; break end
+        if ok and res then Library = res; break end
         errs[#errs + 1] = tostring(res)
     end
-    if not WindUI then
-        warn("[ForsakenMega] FATAL: could not load the WindUI library from any mirror. Errors: " .. table.concat(errs, " | "))
+    if not Library then
+        warn("[ForsakenMega] FATAL: could not load the Obsidian library from any mirror. Errors: " .. table.concat(errs, " | "))
         return
     end
 end
-print("[ForsakenMega] WindUI loaded (version " .. tostring(WindUI.Version or "?") .. ")")
-
-local OnUnloadHook = nil -- set to Cleanup in part8; called by F.Panic (part7)
+print("[ForsakenMega] Obsidian loaded")
 
 local Window = nil
 do
     local ok, res = pcall(function()
-        return WindUI:CreateWindow({
+        return Library:CreateWindow({
             Title = "Forsaken Mega",
-            Author = "v1.4.4",
-            Folder = "ForsakenMegaHub",
-            Icon = "house",
-            Theme = "Dark",
-            Size = UDim2.fromOffset(640, 480),
-            ToggleKey = Enum.KeyCode.RightShift,
-            HideSearchBar = true,
-            SideBarWidth = 170,
+            Footer = "v1.5.1",
+            Center = true,
+            AutoShow = true,
+            Size = UDim2.fromOffset(660, 500),
+            NotifySide = "Right",
+            ShowCustomCursor = true,
         })
     end)
     if not ok or not res then
-        warn("[ForsakenMega] FATAL: WindUI CreateWindow failed: " .. tostring(res))
+        warn("[ForsakenMega] FATAL: Obsidian CreateWindow failed: " .. tostring(res))
         return
     end
     Window = res
 end
-pcall(function() Window:Tag({ Title = "v1.4.4", Color = "ElementBackground" }) end)
+pcall(function() Library.ToggleKeybind = Enum.KeyCode.RightShift end)
 print("[ForsakenMega] Window created")
 
 -- ShortenLabel: simplified wording for every UI label (declutter pass).
@@ -245,12 +252,14 @@ end
 
 local function Notify(title, desc, dur)
     pcall(function()
-        WindUI:Notify({ Title = ShortenLabel(title), Content = desc, Duration = dur or 4 })
+        Library:Notify({ Title = ShortenLabel(title), Description = desc, Time = dur or 4 })
     end)
 end
---// UI helper factories (WindUI, v1.4) ---------------------------------------
--- Every element gets Flag = its Cfg id, so WindUI's native config system
--- (Config tab) persists all values. Labels pass through ShortenLabel().
+
+--// UI helper factories (Obsidian, v1.5.0) ------------------------------------
+-- Keybind state machine is UI-agnostic (own UIS listener); the Obsidian
+-- keypicker only captures the chosen key. Tooltips intentionally omitted
+-- (decluttered UI). Every creation is SafeElem-pcall'd.
 local KeybindStates = {} -- id -> { key="F", mode="Hold"/"Toggle", down=bool, toggled=bool }
 
 local function InputMatchesKey(input, keyName)
@@ -296,11 +305,15 @@ local function SafeElem(id, fn)
     return res
 end
 
-local function SafeSection(tab, title)
+local function SafeSection(tab, title, left)
     local t = ShortenLabel(title)
-    local ok, res = pcall(function() return tab:Section({ Title = t, Box = true, Opened = true }) end)
+    local ok, res = pcall(function()
+        if left then return tab:AddLeftGroupbox(t) else return tab:AddRightGroupbox(t) end
+    end)
     if ok and res then return res end
-    local ok2, res2 = pcall(function() return tab:Section({ Title = t }) end)
+    local ok2, res2 = pcall(function()
+        return tab:AddGroupbox({ Side = left and "Left" or "Right", Name = t })
+    end)
     if ok2 and res2 then return res2 end
     UiWarns = UiWarns + 1
     if UiWarns <= 5 then
@@ -312,17 +325,13 @@ end
 local function T(g, id, text, default, tooltip, risky)
     Cfg[id] = default == true
     return SafeElem(id, function()
-        return g:Toggle({
-            Title = ShortenLabel(text), Flag = id, Value = default == true,
+        return g:AddToggle(id, {
+            Text = ShortenLabel(text), Default = default == true, Risky = risky == true,
             Callback = function(v) Cfg[id] = v end,
         })
     end)
 end
 
--- Number input (v1.4.1): typed value instead of a slider. The Desc line
--- above the box shows Min / Default / Max; Placeholder shows the default.
--- Callback parses the text, clamps to [minv, maxv], rounds to the old
--- slider precision (rounding = decimal places), invalid text is ignored.
 local function FmtNum(v, dec)
     dec = dec or 0
     if dec == 0 then return tostring(math.floor(v + 0.5)) end
@@ -334,13 +343,13 @@ local function S(g, id, text, minv, maxv, default, rounding, suffix, tooltip)
     local dec = rounding or 0
     local suf = suffix or ""
     if suf ~= "" and not string.find(suf, "^%s") then suf = " " .. suf end
-    local function fmt(v) return FmtNum(v, dec) .. suf end
-    local obj = nil
-    local ok, res = pcall(function()
-        return g:Input({
-            Title = ShortenLabel(text), Flag = id,
-            Desc = "Min " .. fmt(minv) .. "  ·  Default " .. fmt(default) .. "  ·  Max " .. fmt(maxv),
-            Placeholder = fmt(default),
+    -- range line above the box: Min / Default / Max (+ unit suffix)
+    SafeElem(id .. "_range", function()
+        return g:AddLabel("Min " .. FmtNum(minv, dec) .. " · Default " .. FmtNum(default, dec) .. " · Max " .. FmtNum(maxv, dec) .. suf, false)
+    end)
+    return SafeElem(id, function()
+        return g:AddInput(id, {
+            Text = ShortenLabel(text), Default = FmtNum(default, dec), Placeholder = FmtNum(default, dec),
             Callback = function(raw)
                 local v = tonumber(tostring(raw))
                 if v == nil then return end -- invalid text: keep current value
@@ -349,32 +358,16 @@ local function S(g, id, text, minv, maxv, default, rounding, suffix, tooltip)
                 v = math.floor(v * mult + 0.5) / mult
                 v = math.max(minv, math.min(maxv, v))
                 Cfg[id] = v
-                -- best-effort: write the clamped/rounded value back into the box
-                if obj then
-                    pcall(function()
-                        local m = obj.SetValue or obj.SetText or obj.Set
-                        if m then m(obj, FmtNum(v, dec)) end
-                    end)
-                end
             end,
         })
     end)
-    if ok then obj = res end
-    -- best-effort: prefill the box with the default value
-    if obj then
-        pcall(function()
-            local m = obj.SetValue or obj.SetText or obj.Set
-            if m then m(obj, FmtNum(default, dec)) end
-        end)
-    end
-    return obj
 end
 
 local function D(g, id, text, values, defaultIdx, tooltip)
     Cfg[id] = values[defaultIdx] or values[1]
     return SafeElem(id, function()
-        return g:Dropdown({
-            Title = ShortenLabel(text), Flag = id, Values = values, Value = defaultIdx,
+        return g:AddDropdown(id, {
+            Text = ShortenLabel(text), Values = values, Default = defaultIdx,
             Callback = function(v) Cfg[id] = v end,
         })
     end)
@@ -383,8 +376,8 @@ end
 local function I(g, id, text, default, placeholder, tooltip)
     Cfg[id] = default or ""
     return SafeElem(id, function()
-        return g:Input({
-            Title = ShortenLabel(text), Flag = id, Placeholder = placeholder or "",
+        return g:AddInput(id, {
+            Text = ShortenLabel(text), Default = default or "", Placeholder = placeholder or "",
             Callback = function(v) Cfg[id] = v end,
         })
     end)
@@ -393,8 +386,9 @@ end
 local function COL(g, id, text, default)
     Cfg[id] = default
     return SafeElem(id, function()
-        return g:Colorpicker({
-            Title = ShortenLabel(text), Flag = id, Default = default, Transparency = 0,
+        return g:AddColorPicker(id, {
+            Text = ShortenLabel(text), Title = ShortenLabel(text),
+            Default = default, Transparency = 0,
             Callback = function(c) Cfg[id] = c end,
         })
     end)
@@ -403,18 +397,16 @@ end
 local function KEY(g, id, label, default, mode, text)
     KeybindStates[id] = { key = default, mode = mode or "Toggle", down = false, toggled = false }
     Cfg[id] = false
-    local obj = nil
-    local ok, res = pcall(function()
-        return g:Keybind({
-            Title = ShortenLabel(text or label), Flag = id, Value = default,
+    return SafeElem(id, function()
+        return g:AddKeyPicker(id, {
+            Text = ShortenLabel(text or label), Default = default,
+            Mode = mode or "Toggle", SyncToggleState = false,
             Callback = function(v)
                 local ks = KeybindStates[id]
                 if ks and type(v) == "string" and v ~= "" then ks.key = v end
             end,
         })
     end)
-    if ok then obj = res end
-    return obj
 end
 
 local function KEYSTATE(id)
@@ -429,19 +421,19 @@ end
 
 local function B(g, text, func, tooltip)
     return SafeElem(text, function()
-        return g:Button({ Title = ShortenLabel(text), Justify = "Center", Callback = func })
+        return g:AddButton({ Text = ShortenLabel(text), Func = func })
     end)
 end
 
 local function LBL(g, text, wrap)
     local shim = { _el = nil, _text = ShortenLabel(text) }
-    local ok, res = pcall(function() return g:Paragraph({ Title = ShortenLabel(text) }) end)
+    local ok, res = pcall(function() return g:AddLabel(ShortenLabel(text), wrap == true) end)
     if ok then shim._el = res end
     function shim:SetText(txt)
         self._text = txt
         local el = self._el
         if not el then return end
-        pcall(function() if el.SetTitle then el:SetTitle(txt) end end)
+        pcall(function() if el.SetText then el:SetText(txt) end end)
     end
     function shim:SetText2(txt) self:SetText(txt) end
     return shim
@@ -885,23 +877,23 @@ end
 local Tabs = nil
 do
     local defs = {
-        { key = "Main",       title = "Main",     icon = "house" },
+        { key = "Main",       title = "Main",     icon = "home" },
         { key = "Stamina",    title = "Stamina",  icon = "zap" },
-        { key = "Generators", title = "Gens",     icon = "hammer" },
+        { key = "Generators", title = "Gens",     icon = "wrench" },
         { key = "Aimbot",     title = "Aimbot",   icon = "crosshair" },
-        { key = "Survivors",  title = "Survivor", icon = "heart" },
+        { key = "Survivors",  title = "Survivor", icon = "heart-pulse" },
         { key = "Killers",    title = "Killer",   icon = "skull" },
         { key = "ESP",        title = "ESP",      icon = "eye" },
-        { key = "Misc",       title = "Misc",     icon = "box" },
+        { key = "Misc",       title = "Misc",     icon = "package" },
         { key = "Settings",   title = "Config",   icon = "settings" },
     }
     local function build(withIcons)
         local t = {}
         for _, d in ipairs(defs) do
             if withIcons then
-                t[d.key] = Window:Tab({ Title = d.title, Icon = d.icon })
+                t[d.key] = Window:AddTab(d.title, d.icon)
             else
-                t[d.key] = Window:Tab({ Title = d.title })
+                t[d.key] = Window:AddTab(d.title)
             end
         end
         return t
@@ -923,10 +915,10 @@ print("[ForsakenMega] Tabs created")
 -- MAIN TAB
 --===========================================================================
 do
-    local L = SafeSection(Tabs.Main, "Player / Movement")
-    local R = SafeSection(Tabs.Main, "Autopilot / AutoPlay")
-    local L2 = SafeSection(Tabs.Main, "Teleport / Fun")
-    local R2 = SafeSection(Tabs.Main, "Round / Session")
+    local L = SafeSection(Tabs.Main, "Player / Movement", true)
+    local R = SafeSection(Tabs.Main, "Autopilot / AutoPlay", false)
+    local L2 = SafeSection(Tabs.Main, "Teleport / Fun", true)
+    local R2 = SafeSection(Tabs.Main, "Round / Session", false)
 
     T(L, "WalkSpeedOverride", "WalkSpeed Override", false, "Sets Humanoid WalkSpeed to the slider below")
     S(L, "WalkSpeed", "WalkSpeed", 16, 250, 32, 0, "", "Vanilla is 16. Legit-ish: 24-35. Rage: 50+")
@@ -994,10 +986,10 @@ end
 -- STAMINA TAB
 --===========================================================================
 do
-    local L = SafeSection(Tabs.Stamina, "Stamina Core")
-    local R = SafeSection(Tabs.Stamina, "Stamina Tech / Bypass")
-    local L2 = SafeSection(Tabs.Stamina, "Stamina Widget")
-    local R2 = SafeSection(Tabs.Stamina, "Stamina Tricks per Character")
+    local L = SafeSection(Tabs.Stamina, "Stamina Core", true)
+    local R = SafeSection(Tabs.Stamina, "Stamina Tech / Bypass", false)
+    local L2 = SafeSection(Tabs.Stamina, "Stamina Widget", true)
+    local R2 = SafeSection(Tabs.Stamina, "Stamina Tricks per Character", false)
 
     T(L, "InfiniteStamina", "Infinite Stamina", false, "Keeps stamina pinned (method below)")
     D(L, "StaminaMethod", "Method", { "Attribute + Value Loop", "Value Loop Only", "Attribute Only", "Remote Spam", "Freeze Value" }, 1)
@@ -1053,10 +1045,10 @@ end
 --===========================================================================
 local GenListLabel = nil
 do
-    local L = SafeSection(Tabs.Generators, "Auto Generator")
-    local R = SafeSection(Tabs.Generators, "Puzzles / Minigames")
-    local L2 = SafeSection(Tabs.Generators, "Generator Teleport / List")
-    local R2 = SafeSection(Tabs.Generators, "Generator Options")
+    local L = SafeSection(Tabs.Generators, "Auto Generator", true)
+    local R = SafeSection(Tabs.Generators, "Puzzles / Minigames", false)
+    local L2 = SafeSection(Tabs.Generators, "Generator Teleport / List", true)
+    local R2 = SafeSection(Tabs.Generators, "Generator Options", false)
 
     T(L, "AutoFarmGenerators", "Autofarm Generators", false, "Walks/teleports between gens and does them")
     T(L, "CompleteEveryGenerator", "Complete Every Generator", true, "Loops all gens instead of nearest only")
@@ -1122,13 +1114,14 @@ end
 -- AIMBOT TAB
 --===========================================================================
 do
-    local L = SafeSection(Tabs.Aimbot, "Aimbot Core")
-    local R = SafeSection(Tabs.Aimbot, "Silent Aim / Hitbox")
-    local L2 = SafeSection(Tabs.Aimbot, "Aimbot Options")
-    local R2 = SafeSection(Tabs.Aimbot, "Per-Ability 3D Aim (8z)")
+    local L = SafeSection(Tabs.Aimbot, "Aimbot Core", true)
+    local R = SafeSection(Tabs.Aimbot, "Silent Aim / Hitbox", false)
+    local L2 = SafeSection(Tabs.Aimbot, "Aimbot Options", true)
+    local R2 = SafeSection(Tabs.Aimbot, "Per-Ability 3D Aim (8z)", false)
 
     T(L, "AimbotEnabled", "Enable Aimbot", false)
     D(L, "AimbotMode", "Aimbot Mode", { "Camera Lock", "Mouse Lock", "Silent Aim", "3D Aim" }, 1)
+    T(L, "ShiftLock", "Shift Lock", false, "")
     D(L, "AimbotTargetType", "Target", { "Killer", "Survivors", "Nearest Player", "Mouse Hover" }, 1)
     KEY(L, "AimbotKey", "Aim Key", "MB2", "Hold", "Aimbot")
     S(L, "AimbotFOV", "FOV (pixels)", 20, 800, 180, 0, " px")
@@ -1200,10 +1193,10 @@ end
 -- SURVIVORS TAB  (tools while playing Survivor)
 --===========================================================================
 do
-    local L = SafeSection(Tabs.Survivors, "Survivor Abilities (Auto)")
-    local R = SafeSection(Tabs.Survivors, "Items / Utility")
-    local L2 = SafeSection(Tabs.Survivors, "Guest / 007n7 Tech")
-    local R2 = SafeSection(Tabs.Survivors, "Veeronica Sk8 / Elliot / Chance")
+    local L = SafeSection(Tabs.Survivors, "Survivor Abilities (Auto)", true)
+    local R = SafeSection(Tabs.Survivors, "Items / Utility", false)
+    local L2 = SafeSection(Tabs.Survivors, "Guest / 007n7 Tech", true)
+    local R2 = SafeSection(Tabs.Survivors, "Veeronica Sk8 / Elliot / Chance", false)
 
     T(L, "AutoBlockEnabled", "Auto Block (Guest 1337)", false, "Sound + animation detection, anti-bait settings in Misc")
     T(L, "AutoClone007", "Auto Clone (007n7)", false, "Uses Clone when killer attacks near you")
@@ -1277,10 +1270,10 @@ end
 -- KILLERS TAB  (tools while playing Killer)
 --===========================================================================
 do
-    local L = SafeSection(Tabs.Killers, "Killer Core / M1")
-    local R = SafeSection(Tabs.Killers, "Per-Killer Exploits")
-    local L2 = SafeSection(Tabs.Killers, "Killer Movement Tech")
-    local R2 = SafeSection(Tabs.Killers, "Killer Teleport / Farm")
+    local L = SafeSection(Tabs.Killers, "Killer Core / M1", true)
+    local R = SafeSection(Tabs.Killers, "Per-Killer Exploits", false)
+    local L2 = SafeSection(Tabs.Killers, "Killer Movement Tech", true)
+    local R2 = SafeSection(Tabs.Killers, "Killer Teleport / Farm", false)
 
     T(L, "KillerAimbotEnabled", "Enable Killer Aimbot", false, "Mirrors Aimbot tab for killer role")
     T(L, "AutoHitSurvivorsKiller", "Auto Hit Survivors (Auto M1)", false)
@@ -1370,10 +1363,10 @@ end
 -- ESP TAB
 --===========================================================================
 do
-    local L = SafeSection(Tabs.ESP, "ESP Toggles")
-    local R = SafeSection(Tabs.ESP, "ESP Style / Colors")
-    local L2 = SafeSection(Tabs.ESP, "ESP Details")
-    local R2 = SafeSection(Tabs.ESP, "Range Visualizers / World")
+    local L = SafeSection(Tabs.ESP, "ESP Toggles", true)
+    local R = SafeSection(Tabs.ESP, "ESP Style / Colors", false)
+    local L2 = SafeSection(Tabs.ESP, "ESP Details", true)
+    local R2 = SafeSection(Tabs.ESP, "Range Visualizers / World", false)
 
     T(L, "ESPEnabled", "Enable All ESP", true, "Master switch for the whole ESP tab")
     T(L, "ESPPlayer", "Player ESP", true)
@@ -1449,10 +1442,10 @@ end
 --===========================================================================
 local SpyLabel = nil
 do
-    local L = SafeSection(Tabs.Misc, "Anti Effects / Debuffs")
-    local R = SafeSection(Tabs.Misc, "QoL / Visuals / Privacy")
-    local L2 = SafeSection(Tabs.Misc, "Anti-Bait Block Tech (8z)")
-    local R2 = SafeSection(Tabs.Misc, "Troll / Audio / Themes / Spy")
+    local L = SafeSection(Tabs.Misc, "Anti Effects / Debuffs", true)
+    local R = SafeSection(Tabs.Misc, "QoL / Visuals / Privacy", false)
+    local L2 = SafeSection(Tabs.Misc, "Anti-Bait Block Tech (8z)", true)
+    local R2 = SafeSection(Tabs.Misc, "Troll / Audio / Themes / Spy", false)
 
     -- Anti-effects (Catsaken + 8z combined list)
     local antiEffects = {
@@ -1565,7 +1558,7 @@ do
     B(R2, "PANIC: Disable Everything", function() F.Panic() end)
 
     -- extra animation replacers (Catsaken misc)
-    local L3 = SafeSection(Tabs.Misc, "Animation Replacers")
+    local L3 = SafeSection(Tabs.Misc, "Animation Replacers", true)
     T(L3, "ReplaceRunAnims", "Replace Run Animations", false)
     D(L3, "RunAnimStyle", "Run Style", { "Basic Run", "Injured Run" }, 1)
     T(L3, "ReplaceWalkAnims", "Replace Walk Animations", false)
@@ -1578,60 +1571,32 @@ do
 end
 
 --===========================================================================
--- SETTINGS TAB (WindUI - native Flag configs)
+-- SETTINGS TAB (Obsidian - ThemeManager/SaveManager wired in part8)
 do
-    local L = SafeSection(Tabs.Settings, "Menu")
-    local R = SafeSection(Tabs.Settings, "Config")
-    local R2 = SafeSection(Tabs.Settings, "Actions")
-    B(R2, "Unload Script", function() F.Panic() end)
+    local L = SafeSection(Tabs.Settings, "Menu", true)
+    local R = SafeSection(Tabs.Settings, "Actions", false)
 
-    L:Keybind({
-        Title = "Menu Key", Flag = "MenuKey", Value = "RightShift",
-        Callback = function(v)
-            local kc = Enum.KeyCode[tostring(v)]
-            if kc then pcall(function() Window:SetToggleKey(kc) end) end
-        end,
-    })
+    -- Menu keybind (Obsidian pattern: Library.ToggleKeybind = picker object)
+    SafeElem("MenuKeybind", function()
+        local p = L:AddKeyPicker("MenuKeybind", {
+            Text = "Menu Key", Default = "RightShift", Mode = "Toggle", SyncToggleState = false,
+        })
+        Library.ToggleKeybind = p
+        return p
+    end)
     T(L, "StreamproofUI", "Streamproof", false, "")
     T(L, "AutoLoadOnRoundStart", "Load on Round Start", false, "")
     S(L, "ScriptUpdateRate", "Update Rate", 5, 60, 20, 0, " Hz", "")
 
-    I(R, "ConfigNameInput", "Config Name", "default", "Name")
-    B(R, "Save Config", function()
-        local ok = pcall(function()
-            local cm = Window.ConfigManager
-            local cfg = cm:CreateConfig(Cfg.ConfigNameInput or "default")
-            Window.CurrentConfig = cfg
-            cfg:Save()
-        end)
-        Notify("Config", ok and "Saved." or "Save failed.", 3)
-    end)
-    B(R, "Load Config", function()
-        local ok = false
-        pcall(function()
-            local cm = Window.ConfigManager
-            Window.CurrentConfig = cm:CreateConfig(Cfg.ConfigNameInput or "default")
-            ok = Window.CurrentConfig:Load()
-        end)
-        Notify("Config", ok and "Loaded." or "Nothing to load.", 3)
-    end)
-    B(R, "Set Auto-Load", function()
-        local ok = pcall(function()
-            local cm = Window.ConfigManager
-            Window.CurrentConfig = cm:CreateConfig(Cfg.ConfigNameInput or "default")
-            if Window.CurrentConfig.SetAutoLoad then Window.CurrentConfig:SetAutoLoad(true) end
-        end)
-        Notify("Config", ok and "Auto-load set." or "Auto-load unavailable.", 3)
-    end)
-
-    LBL(R2, "Forsaken Mega v1.4.4 - WindUI", true)
-    B(R2, "Copy Hub Name", function()
+    B(R, "Unload Script", function() F.Panic() end)
+    LBL(R, "Forsaken Mega v1.5.1 - Obsidian", true)
+    B(R, "Copy Hub Name", function()
         if setclipboard then pcall(function() setclipboard(HUB_NAME .. " v" .. VERSION) end) end
         Notify(HUB_NAME, "Copied.", 3)
     end)
-    B(R2, "Checklist", function() F.PrintChecklist() end)
-    B(R2, "Self Test", function() F.SelfTest() end)
-    B(R2, "Reload", function() F.ReloadScript() end)
+    B(R, "Checklist", function() F.PrintChecklist() end)
+    B(R, "Self Test", function() F.SelfTest() end)
+    B(R, "Reload", function() F.ReloadScript() end)
 end
 
 print("[ForsakenMega] UI built - starting feature loops...")
@@ -2819,6 +2784,30 @@ F.UpdateSkeleton = function(model, color)
         elseif line then
             line.Visible = false
         end
+    end
+end
+
+-- Shift Lock (v1.5.0, Nerg-style): standard LockCenter shiftlock.
+-- Applied while the toggle is on (re-applied if the game clears it),
+-- restored to Default when toggled off or on unload (Cleanup).
+local ShiftLockApplied = false
+local function ShiftLockTick()
+    local lp = Players.LocalPlayer
+    if not lp then return end
+    if Cfg.ShiftLock then
+        if not ShiftLockApplied or lp.MouseBehavior ~= Enum.MouseBehavior.LockCenter then
+            pcall(function()
+                lp.MouseBehavior = Enum.MouseBehavior.LockCenter
+                lp.MouseIconEnabled = false
+            end)
+            ShiftLockApplied = true
+        end
+    elseif ShiftLockApplied then
+        ShiftLockApplied = false
+        pcall(function()
+            lp.MouseBehavior = Enum.MouseBehavior.Default
+            lp.MouseIconEnabled = true
+        end)
     end
 end
 
@@ -5212,14 +5201,12 @@ F.Panic = function()
         if type(Cfg[flag]) == "boolean" then Cfg[flag] = false end
     end
     Notify(HUB_NAME, "Unloaded. Re-run the loadstring to open again.", 4)
-    if OnUnloadHook then pcall(OnUnloadHook) end
-    pcall(function() Window:Destroy() end)
+    pcall(function() Library:Unload() end)
 end
 
 F.ReloadScript = function()
     Notify(HUB_NAME, "Reloading: re-execute the same loadstring/file in your executor.", 4)
-    if OnUnloadHook then pcall(OnUnloadHook) end
-    pcall(function() Window:Destroy() end)
+    pcall(function() Library:Unload() end)
     task.wait(0.3)
     if getgenv and getgenv().ForsakenMegaReloadFn then
         pcall(getgenv().ForsakenMegaReloadFn)
@@ -5263,7 +5250,7 @@ F.SelfTest = function()
         "- PlayerState stamina field: " .. tostring((function() local mf = DiscoverPlayerStateStamina(); if mf and mf.path then return mf.path end; return "not found (GUI fallback active)" end)()),
         "- Network module: " .. tostring((function() local api = GetNetworkModule(); if type(api) == "table" then local n = 0; for _ in pairs(api) do n = n + 1 end; return "table with " .. n .. " keys" end; return typeof(api) end)()),
         "- Config sound IDs loaded: " .. tostring((function() local n = 0; for _ in pairs(ConfigSoundIds) do n = n + 1 end; return n end)()),
-        "- WindUI: loaded | Menu key: RightShift (Config tab > Menu Key to change)",
+        "- Obsidian: loaded | Menu key: RightShift (Config tab > Menu Key to change)",
     }
     for _, ln in ipairs(lines) do print("[ForsakenMega] " .. ln) end
     Notify("Self-Test", "Character " .. MyCharType() .. " | Gens " .. tostring(#gens) ..
@@ -5445,13 +5432,42 @@ end
 -- MAIN LOOPS, CONFIG/THEME WIRING, CLEANUP, INIT
 --===========================================================================
 
---// WindUI native configs (Flag-based; UI lives in Config tab) ---------------
-pcall(function()
-    local cm = Window.ConfigManager
-    if cm and Window.CurrentConfig and Window.CurrentConfig.Load then
-        Window.CurrentConfig:Load() -- loads the auto-load config if one is set
+--// Obsidian: unload callback + ThemeManager/SaveManager (Config tab) -------
+Library:OnUnload(Cleanup)
+do
+    local function LoadAddon(name)
+        local urls = {
+            "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/addons/" .. name .. ".lua",
+            "https://cdn.jsdelivr.net/gh/deividcomsono/Obsidian@main/addons/" .. name .. ".lua",
+        }
+        for _, u in ipairs(urls) do
+            local ok, res = pcall(function()
+                local fn = loadstring(game:HttpGet(u))
+                if not fn then error("loadstring nil") end
+                return fn()
+            end)
+            if ok and res then return res end
+        end
+        return nil
     end
-end)
+    local ThemeManager = LoadAddon("ThemeManager")
+    local SaveManager = LoadAddon("SaveManager")
+    if ThemeManager and SaveManager then
+        pcall(function()
+            ThemeManager:SetLibrary(Library)
+            SaveManager:SetLibrary(Library)
+            SaveManager:IgnoreThemeSettings()
+            SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+            ThemeManager:SetFolder(HUB_NAME)
+            SaveManager:SetFolder(HUB_NAME)
+            SaveManager:BuildConfigSection(Tabs.Settings)
+            ThemeManager:ApplyToTab(Tabs.Settings)
+            SaveManager:LoadAutoloadConfig()
+        end)
+    else
+        warn("[ForsakenMega] Theme/Save managers failed to load (configs unavailable this session)")
+    end
+end
 --// Unload / cleanup ---------------------------------------------------------
 local function Cleanup()
     Run = false
@@ -5466,6 +5482,10 @@ local function Cleanup()
         pcall(function() h.WalkSpeed = Orig.WalkSpeed; h.JumpPower = Orig.JumpPower; h.PlatformStand = false end)
     end
     pcall(function() Workspace.Gravity = Orig.Gravity end)
+    pcall(function() -- v1.5.0: always hand the mouse back on unload
+        local lp = Players.LocalPlayer
+        if lp then lp.MouseBehavior = Enum.MouseBehavior.Default; lp.MouseIconEnabled = true end
+    end)
     pcall(function()
         Lighting.Brightness = Orig.Brightness; Lighting.Ambient = Orig.Ambient
         Lighting.OutdoorAmbient = Orig.OutdoorAmbient; Lighting.FogEnd = Orig.FogEnd
@@ -5486,8 +5506,7 @@ local function Cleanup()
     HoldKeyString("LeftShift", false)
 end
 
-OnUnloadHook = Cleanup
-pcall(function() if Window.OnDestroy then Window:OnDestroy(Cleanup) end end)
+-- (v1.5.0: Library:OnUnload(Cleanup) registered above with the managers)
 
 --// Respawn handling: clear per-character caches -----------------------------
 Conn(LocalPlayer.CharacterAdded, function()
@@ -5518,6 +5537,7 @@ Conn(RunService.Heartbeat, function(dt)
         StaminaTick(dt)
         UpdateStaminaWidget()
         LightingTick()
+        ShiftLockTick()
         HitboxTick()
         RangeVizTick()
         SurvivorCombatTick()
